@@ -1,0 +1,12 @@
+.env
+
+# The assignment brief is marked confidential; keep it out of a shared repo.
+spec.md
+/bin/
+/out/
+coverage.out
+coverage.html
+*.exe
+.DS_Store
+.idea/
+.vscode/

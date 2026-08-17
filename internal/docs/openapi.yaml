@@ -1,0 +1,358 @@
+openapi: 3.0.3
+info:
+  title: Hospital Middleware API
+  version: "1.0.0"
+  description: |
+    Middleware between hospital staff clients and Hospital Information Systems (HIS).
+
+    **Authentication.** `POST /api/v1/staff/login` returns a JWT. Send it as
+    `Authorization: Bearer <token>` on every protected route.
+
+    **Tenant isolation.** The hospital is taken from the token, never from the
+    request body, so a staff member can only ever read patients of their own
+    hospital.
+  contact:
+    name: Agnos back-end assignment
+  license:
+    name: Proprietary
+
+servers:
+  - url: http://localhost/api/v1
+    description: Local docker compose (through nginx)
+  - url: http://localhost:8080/api/v1
+    description: Go service directly
+
+tags:
+  - name: staff
+    description: Staff registration and authentication
+  - name: patient
+    description: Patient search and HIS synchronisation
+  - name: health
+    description: Liveness and readiness probes
+
+paths:
+  /staff/create:
+    post:
+      tags: [staff]
+      summary: Create a hospital staff account
+      description: >
+        Registers a staff member with login credentials inside an existing
+        hospital. Usernames are unique per hospital, so the same username may
+        exist in two hospitals.
+      operationId: createStaff
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateStaffRequest'
+            examples:
+              default:
+                value:
+                  username: nurse.somchai
+                  password: Str0ngPassw0rd
+                  hospital: hospital-a
+      responses:
+        '201':
+          description: Staff created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          description: Hospital not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example: { code: not_found, message: 'resource not found: hospital "hospital-z"' }
+        '409':
+          description: Username already taken in this hospital
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example: { code: conflict, message: resource already exists }
+
+  /staff/login:
+    post:
+      tags: [staff]
+      summary: Staff login
+      description: >
+        Authenticates a staff member and returns a JWT access token scoped to
+        their hospital. Unknown username, wrong password and wrong hospital all
+        return the same 401 so the endpoint cannot be used for enumeration.
+      operationId: loginStaff
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            examples:
+              default:
+                value:
+                  username: nurse.somchai
+                  password: Str0ngPassw0rd
+                  hospital: hospital-a
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example: { code: invalid_credentials, message: invalid username, password or hospital }
+
+  /patient/search:
+    post:
+      tags: [patient]
+      summary: Search patients in the caller's hospital
+      description: >
+        Returns patients matching **every** supplied criterion. All fields are
+        optional but at least one must be present. Identifiers, phone and email
+        match exactly (email case-insensitively); name fields match partially
+        against both the Thai and the English columns. Results are always
+        restricted to the hospital carried in the access token.
+      operationId: searchPatients
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchPatientRequest'
+            examples:
+              byNationalId:
+                summary: By national id
+                value: { national_id: "1102003456789" }
+              byName:
+                summary: By partial name and date of birth
+                value: { first_name: somchai, last_name: jaidee, date_of_birth: "1990-05-21" }
+      responses:
+        '200':
+          description: Matching patients
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchPatientResponse'
+        '400':
+          description: Validation error or no criteria supplied
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example: { code: empty_search_criteria, message: at least one search criterion is required }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /patient/search/{id}:
+    get:
+      tags: [patient]
+      summary: Fetch a patient from the hospital HIS and store it locally
+      description: >
+        Calls the caller's hospital HIS — for Hospital A,
+        `GET https://hospital-a.api.co.th/patient/search/{id}` — upserts the
+        record under the caller's hospital keyed by `(hospital, patient_hn)`,
+        and returns the stored row. If the HIS is unreachable but the patient
+        was synced earlier, the cached copy is returned instead.
+      operationId: syncPatientFromHIS
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: A `national_id` or a `passport_id`.
+          schema: { type: string }
+          example: "1102003456789"
+      responses:
+        '200':
+          description: Patient record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Patient'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Patient not found in the HIS
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example: { code: not_found, message: resource not found }
+        '502':
+          description: HIS unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example: { code: upstream_unavailable, message: hospital information system is unavailable }
+
+  /healthz:
+    get:
+      tags: [health]
+      summary: Liveness probe
+      description: Returns 200 as long as the process is running. Not under `/api/v1`.
+      operationId: healthz
+      servers:
+        - url: http://localhost
+      responses:
+        '200':
+          description: Alive
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness probe
+      description: Returns 200 only when the database is reachable. Not under `/api/v1`.
+      operationId: readyz
+      servers:
+        - url: http://localhost
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+        '503':
+          description: Database unreachable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+              example: { status: degraded, database: unreachable }
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT returned by `POST /staff/login`.
+
+  responses:
+    ValidationError:
+      description: Request body failed validation
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example: { code: validation_error, message: "Key: 'CreateStaffRequest.Password' Error:Field validation for 'Password' failed on the 'min' tag" }
+    Unauthorized:
+      description: Missing, malformed or expired bearer token
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example: { code: unauthorized, message: invalid or expired token }
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable failure identifier.
+          enum:
+            - validation_error
+            - unauthorized
+            - forbidden
+            - not_found
+            - conflict
+            - upstream_unavailable
+            - internal_error
+            - invalid_credentials
+            - empty_search_criteria
+        message:
+          type: string
+
+    CreateStaffRequest:
+      type: object
+      required: [username, password, hospital]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 128, example: nurse.somchai }
+        password: { type: string, format: password, minLength: 8, maxLength: 72, example: Str0ngPassw0rd }
+        hospital: { type: string, maxLength: 64, description: Hospital code, example: hospital-a }
+
+    LoginRequest:
+      type: object
+      required: [username, password, hospital]
+      properties:
+        username: { type: string, example: nurse.somchai }
+        password: { type: string, format: password, example: Str0ngPassw0rd }
+        hospital: { type: string, description: Hospital code, example: hospital-a }
+
+    StaffResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string, example: nurse.somchai }
+        hospital: { type: string, example: hospital-a }
+        created_at: { type: string, format: date-time }
+
+    LoginResponse:
+      type: object
+      properties:
+        access_token: { type: string, example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9... }
+        token_type: { type: string, example: Bearer }
+        expires_at: { type: string, format: date-time }
+        staff: { $ref: '#/components/schemas/StaffResponse' }
+
+    SearchPatientRequest:
+      type: object
+      description: All fields optional; at least one of the criteria must be set.
+      properties:
+        national_id: { type: string, example: "1102003456789" }
+        passport_id: { type: string, example: AA1234567 }
+        first_name: { type: string, description: Partial match on the Thai or English given name., example: somchai }
+        middle_name: { type: string }
+        last_name: { type: string, example: jaidee }
+        date_of_birth: { type: string, format: date, example: "1990-05-21" }
+        phone_number: { type: string, example: "0812345678" }
+        email: { type: string, format: email, example: somchai@example.com }
+        limit: { type: integer, default: 20, maximum: 100, description: Page size (capped at 100). }
+        offset: { type: integer, default: 0 }
+
+    SearchPatientResponse:
+      type: object
+      properties:
+        count: { type: integer, example: 1 }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Patient' }
+
+    Patient:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        hospital_id: { type: string, format: uuid }
+        patient_hn: { type: string, example: HN-000123 }
+        first_name_th: { type: string, nullable: true, example: สมชาย }
+        middle_name_th: { type: string, nullable: true }
+        last_name_th: { type: string, nullable: true, example: ใจดี }
+        first_name_en: { type: string, nullable: true, example: Somchai }
+        middle_name_en: { type: string, nullable: true }
+        last_name_en: { type: string, nullable: true, example: Jaidee }
+        date_of_birth: { type: string, format: date, nullable: true, example: "1990-05-21" }
+        national_id: { type: string, nullable: true, example: "1102003456789" }
+        passport_id: { type: string, nullable: true, example: AA1234567 }
+        phone_number: { type: string, nullable: true, example: "0812345678" }
+        email: { type: string, nullable: true, example: somchai@example.com }
+        gender:
+          type: string
+          nullable: true
+          enum: [M, F]
+
+    HealthResponse:
+      type: object
+      properties:
+        status: { type: string, example: ok }
+        database: { type: string, example: ok }
