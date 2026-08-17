@@ -389,7 +389,3 @@ What each package pins down:
 | ER diagram | [ER diagram](#er-diagram) (Mermaid; renders on GitHub) |
 | docker compose: nginx + Go + Postgres | [`docker-compose.yml`](docker-compose.yml) |
 | Unit tests | [Testing](#testing) — `make test` |
-
-The planning documentation is written here rather than only in a Google Doc, so
-it stays next to the code it describes. Sections 3, 6 and 5 above are the
-Project Structure / API Spec / ER Diagram content to paste into the shared doc.
